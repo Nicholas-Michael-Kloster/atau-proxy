@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atau-proxy"
+version = "0.1.0"
+description = "Zero-dependency local LLM logprob metacognition proxy implementing Accessible Volume A_tau(p), Kloster functional K_phi(p), Section 8.3 top-K exact tail-mass envelopes, Theorem 13 black-box collision statistics, and a zero-CDN live AMOLED HUD."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+keywords = [
+  "llm",
+  "logprobs",
+  "metacognition",
+  "accessible-volume",
+  "kloster-functional",
+  "uncertainty-quantification",
+  "llama-cpp",
+  "ollama",
+  "openai-proxy",
+  "selective-prediction",
+]
+authors = [
+  {name = "Nicholas Michael Kloster", email = "ablation@nuclide-research.com"}
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: Web Environment",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.scripts]
+atau-proxy = "atau_proxy.cli:main"
+
+[project.urls]
+Homepage = "https://www.nuclide-research.com/"
+Repository = "https://github.com/Nicholas-Michael-Kloster/atau-proxy"
+Research = "https://github.com/Nicholas-Michael-Kloster/Operational-Metacognition-Research"
+
+[tool.setuptools.packages.find]
+include = ["atau_proxy*"]

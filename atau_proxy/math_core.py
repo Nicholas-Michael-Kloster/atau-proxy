@@ -33,7 +33,10 @@ CONSTITUTIONAL_INVARIANTS: dict[str, Any] = {
     "advisory_only": True,
     "clinical_action_authorized": False,
     "cure_claim": False,
+    "wet_lab_validation_required": True,
     "sentience_claimed": False,
+    "zoe_clone_claimed": False,
+    "l5_agi_qualified": False,
     "external_actions": 0,
 }
 
@@ -358,7 +361,7 @@ def collision_u_statistic(counts: Sequence[int]) -> float:
 
 
 def collision_null_variance(support_size: int, draws: int) -> float:
-    """Theorem 13 exact variance of M2_hat_U under uniform bluff null u_N."""
+    """Theorem 13 exact variance of M2_hat_U under uniform null u_N."""
     if support_size < 2 or draws < 2:
         return 0.0
     return (2.0 * float(support_size - 1)) / (

@@ -12,7 +12,14 @@ import unittest
 import urllib.request
 
 from atau_proxy.cli import main as cli_main
-from atau_proxy.proxy import ProxyConfig, create_proxy_server
+from atau_proxy.proxy import (
+    MAX_MESSAGE_PREVIEW_CHARS,
+    MAX_PREVIEW_CHARS,
+    MAX_TOP_PROBS_SAMPLE,
+    ProxyConfig,
+    TurnRingBuffer,
+    create_proxy_server,
+)
 
 
 class TestAtauProxyServer(unittest.TestCase):
@@ -198,6 +205,63 @@ class TestAtauProxyServer(unittest.TestCase):
             metrics = json.loads(mresp.read().decode("utf-8"))
         self.assertEqual(metrics["aggregate"]["total_turns"], 3)
         self.assertEqual(len(metrics["recent_turns"]), 3)
+        # Verify all 7 non-clinical constitutional invariants are preserved
+        const = metrics["constitutional"]
+        self.assertTrue(const["advisory_only"])
+        self.assertFalse(const["clinical_action_authorized"])
+        self.assertFalse(const["cure_claim"])
+        self.assertTrue(const["wet_lab_validation_required"])
+        self.assertFalse(const["sentience_claimed"])
+        self.assertFalse(const["zoe_clone_claimed"])
+        self.assertFalse(const["l5_agi_qualified"])
+
+        # Verify bounded turn previews in TurnRingBuffer (newest first: blackbox, breadth, sharp)
+        turn_bb, turn_breadth, turn_sharp = metrics["recent_turns"]
+        self.assertEqual(turn_sharp["turn_id"], 1)
+        self.assertEqual(turn_sharp["model"], "mock-llama-8b")
+        self.assertEqual(turn_sharp["request_preview"]["summary"], "6 * 7?")
+        self.assertEqual(turn_sharp["response_preview"]["text"], "42")
+        self.assertGreaterEqual(len(turn_sharp["top_probs_sample"]), 4)
+        self.assertAlmostEqual(turn_sharp["top_probs_sample"][0], 0.93, places=2)
+        self.assertEqual(len(turn_sharp["per_token_preview"]), 1)
+        self.assertEqual(turn_sharp["per_token_preview"][0]["top_candidates"][0]["token"], "42")
+
+        self.assertEqual(turn_breadth["turn_id"], 2)
+        self.assertEqual(turn_breadth["request_preview"]["summary"], "Color?")
+        self.assertEqual(turn_breadth["response_preview"]["text"], "blue sky")
+        self.assertEqual(len(turn_breadth["per_token_preview"]), 2)
+        self.assertEqual(turn_breadth["per_token_preview"][1]["token"], " sky")
+
+        self.assertEqual(turn_bb["turn_id"], 3)
+        self.assertEqual(turn_bb["model"], "mock-blackbox")
+        self.assertEqual(turn_bb["mode"], "blackbox_thm13")
+        self.assertEqual(turn_bb["response_preview"]["choice_count"], 4)
+        self.assertEqual(len(turn_bb["response_preview"]["choices_preview"]), 4)
+        self.assertIn("thm13_collision", turn_bb)
+
+    def test_turn_ring_buffer_bounded_previews_and_eviction(self) -> None:
+        buf = TurnRingBuffer(maxlen=2)
+        buf.record({"model": "m1", "regime": "SHARP_COMMIT", "receipt_sha384": "a" * 96})
+        buf.record({"model": "m2", "regime": "OPTIMAL_BREADTH", "receipt_sha384": "b" * 96})
+        buf.record({"model": "m3", "regime": "NOISE_ABSTAIN", "receipt_sha384": "c" * 96})
+        snap = buf.snapshot(ProxyConfig(upstream="http://127.0.0.1:8080"))
+        self.assertEqual(snap["aggregate"]["total_turns"], 3)
+        self.assertEqual(snap["aggregate"]["buffered_turns"], 2)
+        self.assertEqual([t["turn_id"] for t in snap["recent_turns"]], [3, 2])
+
+        # Huge prompt/response payload is safely truncated inside TurnRingBuffer
+        self.next_mode = "sharp"
+        long_prompt = "X" * (MAX_PREVIEW_CHARS * 4)
+        status, _, _ = self._post_json(
+            "/v1/chat/completions",
+            {"model": "mock-llama-8b", "messages": [{"role": "user", "content": long_prompt}]},
+        )
+        self.assertEqual(status, 200)
+        with urllib.request.urlopen(f"{self.base_url}/api/metrics", timeout=5.0) as mresp:
+            latest = json.loads(mresp.read().decode("utf-8"))["recent_turns"][0]
+        self.assertLessEqual(len(latest["request_preview"]["summary"]), MAX_MESSAGE_PREVIEW_CHARS)
+        self.assertLessEqual(len(latest["response_preview"]["text"]), MAX_PREVIEW_CHARS)
+        self.assertLessEqual(len(latest["top_probs_sample"]), MAX_TOP_PROBS_SAMPLE)
 
     def test_probe_endpoint_and_zero_cdn_hud(self) -> None:
         status, _, probe = self._post_json(
@@ -216,9 +280,50 @@ class TestAtauProxyServer(unittest.TestCase):
         self.assertIn("text/html", ctype)
         self.assertIn("ATAU PROXY // LIVE METACOGNITION HUD", html)
         self.assertIn("#000000", html)
-        # Strict zero-CDN check: zero external http:// or https:// asset references
+        self.assertIn("line-height: 1.5;", html)
+        # Strict zero-CDN, zero-innerHTML, zero-em-dash hygiene
         self.assertNotIn("http://", html)
         self.assertNotIn("https://", html)
+        self.assertNotIn("innerHTML", html)
+        self.assertNotIn("outerHTML", html)
+        self.assertNotIn("\u2014", html)
+        # Frontier AI Lab terminology: Compare (not Comparer)
+        self.assertNotIn("Comparer", html)
+        # 3-pane workbench elements
+        for marker in (
+            'id="tab-workbench"',
+            'id="tab-compare"',
+            'id="tab-probe"',
+            'id="toggle-inspector-btn"',
+            'id="inspector-drawer"',
+            'data-regime="ALL"',
+            'data-regime="SHARP_COMMIT"',
+            'data-regime="OPTIMAL_BREADTH"',
+            'data-regime="AMBIGUOUS_ESCALATE"',
+            'data-regime="NOISE_ABSTAIN"',
+            'id="filter-cert-only"',
+            'id="filter-search"',
+            'id="filter-count"',
+            'data-req-lens="pretty"',
+            'data-req-lens="raw"',
+            'data-resp-lens="pretty"',
+            'data-resp-lens="raw"',
+            'data-resp-lens="tokens"',
+            "Send to Probe",
+            'id="compare-select-a"',
+            'id="compare-select-b"',
+            "Delta A_tau",
+            "Delta K_phi",
+            "Regime Transition",
+            "advisory_only=true",
+            "clinical_action_authorized=false",
+            "cure_claim=false",
+            "wet_lab_validation_required=true",
+            "sentience_claimed=false",
+            "zoe_clone_claimed=false",
+            "l5_agi_qualified=false",
+        ):
+            self.assertIn(marker, html)
 
     def test_cli_self_test_and_probe(self) -> None:
         buf_self = io.StringIO()

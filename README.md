@@ -20,7 +20,7 @@ $$A_\tau(p) = \bigl|\{x \in V : p(x) > \tau\}\bigr|, \qquad \mathcal{K}_\phi(p) 
 
 - **Section 8.3 Top-K Exact Tail-Mass Envelope**: whenever $p_{(K)} \le \tau$ or $R \le \tau$, the pigeonhole principle certifies **exact full-vocabulary $A_\tau(p)$** ($A_\tau^{\min} = A_\tau^{\max}$) from just $K = 16$ logprobs. Exact Karamata/Schur majorization bounds $[\mathcal{K}_\phi^{\min}, \mathcal{K}_\phi^{\max}]$ stay razor-tight for quartic sharpness $\Phi_4(p) = M_4(p)^{1/4}$ while explicitly exposing Shannon entropy's tail-dust width.
 - **Theorem 13 Unbiased Collision U-Statistic**: when an upstream model returns no `logprobs` (`logprobs: null`) with multiple sampled choices, `atau-proxy` automatically computes the unbiased collision estimator $\hat{M}_{2,U} = \frac{\sum_i c_i(c_i - 1)}{S(S - 1)}$ and sequential stopping budget $S_{\min}(p, z_\alpha)$.
-- **Zero-CDN Live AMOLED HUD (`/hud`)**: built-in true-black dashboard displaying recent turns from a bounded ring buffer (`maxlen = 100`), $[A_\tau^{\min}, A_\tau^{\max}]$, $\mathcal{K}_\phi$ readiness bar, regime breakdown (`SHARP_COMMIT`, `OPTIMAL_BREADTH`, `AMBIGUOUS_ESCALATE`, `NOISE_ABSTAIN`), and an interactive `/api/probe` widget with zero remote scripts or fonts.
+- **Zero-CDN 3-Pane AMOLED Workbench HUD (`/hud`)**: built-in true-black Master-Detail-Inspector workbench featuring two-level navigation (`Workbench` | `Compare` | `Probe`), live regime and `Certifiable Only` filtering with text search (`Showing X of Y`), a keyboard-navigable Master Table with `localStorage`-persisted color tags and notes keyed by `receipt_sha384`, side-by-side `Request / Input` (`Pretty | Raw`) and `Response / Telemetry` (`Pretty | Raw | Tokens` top-K bar plots) panes, a collapsible right-hand `Inspector` drawer with one-click `Send to Probe`, and a `Compare` tab for Turn A vs Turn B `Delta A_tau`, `Delta K_phi`, and regime transitions with zero external scripts or fonts.
 
 ---
 
@@ -94,10 +94,10 @@ python3 -m unittest discover -s tests -v
 
 ## Constitutional Posture & Related Research
 
-All telemetry enforces the axiom `measurement != evidence != belief update != action` (`advisory_only = true`, `external_actions = 0`).
+All telemetry enforces the axiom `measurement != evidence != belief update != action` (`advisory_only = true`, `clinical_action_authorized = false`, `cure_claim = false`, `wet_lab_validation_required = true`, `sentience_claimed = false`, `zoe_clone_claimed = false`, `l5_agi_qualified = false`, `external_actions = 0`).
 
 - Companion research repository: [Nicholas-Michael-Kloster/Operational-Metacognition-Research](https://github.com/Nicholas-Michael-Kloster/Operational-Metacognition-Research)
-- Homepage: [Nuclide Research](https://www.nuclide-research.com/)
+- Homepage: [Nuclide Research |||](https://www.nuclide-research.com/)
 
 ## License
 

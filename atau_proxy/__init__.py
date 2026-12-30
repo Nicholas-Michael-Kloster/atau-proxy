@@ -25,7 +25,14 @@ from .math_core import (
     tight_strict_upper_bound,
     verify_layer_cake_parity,
 )
-from .proxy import AtauProxyServer, ProxyConfig, create_proxy_server, run_self_test
+from .proxy import (
+    AtauProxyServer,
+    ProxyConfig,
+    ProxyMetricsStore,
+    TurnRingBuffer,
+    create_proxy_server,
+    run_self_test,
+)
 
 __version__ = "0.1.0"
 
@@ -35,6 +42,8 @@ __all__ = [
     "KERNELS",
     "AtauProxyServer",
     "ProxyConfig",
+    "ProxyMetricsStore",
+    "TurnRingBuffer",
     "__version__",
     "accessible_volume",
     "canonical_sha384",

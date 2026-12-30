@@ -39,6 +39,144 @@ from .math_core import (
 
 MAX_REQUEST_BYTES: int = 4 * 1024 * 1024
 MAX_RESPONSE_BYTES: int = 16 * 1024 * 1024
+MAX_PREVIEW_CHARS: int = 1200
+MAX_MESSAGE_PREVIEW_CHARS: int = 400
+MAX_PREVIEW_MESSAGES: int = 6
+MAX_TOP_PROBS_SAMPLE: int = 16
+MAX_TOKEN_PREVIEW_COUNT: int = 24
+MAX_TOKEN_CANDIDATES: int = 8
+
+
+def _truncate_token(raw: Any, limit: int = 48) -> str:
+    """Bound a token string while preserving leading BPE whitespace."""
+    if raw is None:
+        return ""
+    text = str(raw).replace("\x00", "")
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _truncate_text(raw: Any, limit: int = MAX_PREVIEW_CHARS) -> str:
+    """Return a clean, bounded preview string with zero control-character bloat."""
+    if raw is None:
+        return ""
+    text = str(raw).replace("\x00", "").strip()
+    if len(text) <= limit:
+        return text
+    if limit <= 3:
+        return text[:limit]
+    return text[: limit - 3].rstrip() + "..."
+
+
+def _extract_message_text(content: Any) -> str:
+    """Safely extract text content from string or multimodal content parts without base64 blobs."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, Mapping):
+                if isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                elif item.get("type"):
+                    parts.append(f"[{item['type']}]")
+        return " ".join(p.strip() for p in parts if p and p.strip())
+    if content is None:
+        return ""
+    return str(content)
+
+
+def _build_request_preview(req_body: Mapping[str, Any]) -> dict[str, Any]:
+    """Build a safe, memory-bounded preview of an incoming chat completion request."""
+    model = _truncate_text(req_body.get("model") or "unknown", 128)
+    raw_messages = req_body.get("messages")
+    messages_preview: list[dict[str, str]] = []
+    message_count = 0
+    summary = ""
+
+    if isinstance(raw_messages, list):
+        message_count = len(raw_messages)
+        tail_slice = raw_messages[-MAX_PREVIEW_MESSAGES:]
+        for msg in tail_slice:
+            if not isinstance(msg, Mapping):
+                continue
+            role = _truncate_text(msg.get("role") or "user", 32)
+            text = _truncate_text(_extract_message_text(msg.get("content")), MAX_MESSAGE_PREVIEW_CHARS)
+            messages_preview.append({"role": role, "content": text})
+        # Prefer last user message as summary, falling back to last message
+        for item in reversed(messages_preview):
+            if item["role"].lower() == "user" and item["content"]:
+                summary = _truncate_text(item["content"], MAX_MESSAGE_PREVIEW_CHARS)
+                break
+        if not summary and messages_preview:
+            summary = _truncate_text(messages_preview[-1]["content"], MAX_MESSAGE_PREVIEW_CHARS)
+    elif isinstance(req_body.get("prompt"), str):
+        summary = _truncate_text(req_body["prompt"], MAX_MESSAGE_PREVIEW_CHARS)
+        messages_preview.append({"role": "prompt", "content": summary})
+        message_count = 1
+
+    preview: dict[str, Any] = {
+        "model": model,
+        "message_count": message_count,
+        "summary": summary,
+        "messages": messages_preview,
+    }
+    for key in ("temperature", "top_p"):
+        val = req_body.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+            preview[key] = round(float(val), 4)
+    for key in ("max_tokens", "n", "top_logprobs"):
+        val = req_body.get(key)
+        if isinstance(val, int) and not isinstance(val, bool):
+            preview[key] = val
+    return preview
+
+
+def _build_response_preview(resp_json: Mapping[str, Any]) -> dict[str, Any]:
+    """Build a safe, memory-bounded preview of an upstream chat completion response."""
+    choices = resp_json.get("choices")
+    text = ""
+    finish_reason = ""
+    choice_count = 0
+    choices_preview: list[str] = []
+
+    if isinstance(choices, list):
+        choice_count = len(choices)
+        for idx, ch in enumerate(choices[:4]):
+            if not isinstance(ch, Mapping):
+                continue
+            ch_text = ""
+            msg = ch.get("message")
+            if isinstance(msg, Mapping) and msg.get("content") is not None:
+                ch_text = _extract_message_text(msg.get("content"))
+            elif isinstance(ch.get("text"), str):
+                ch_text = ch["text"]
+            if idx == 0:
+                text = _truncate_text(ch_text, MAX_PREVIEW_CHARS)
+                finish_reason = _truncate_text(ch.get("finish_reason") or "", 32)
+            choices_preview.append(_truncate_text(ch_text, 240))
+
+    usage_out: dict[str, int] = {}
+    usage = resp_json.get("usage")
+    if isinstance(usage, Mapping):
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            val = usage.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                usage_out[key] = val
+
+    out: dict[str, Any] = {
+        "text": text,
+        "finish_reason": finish_reason,
+        "choice_count": choice_count,
+    }
+    if len(choices_preview) > 1:
+        out["choices_preview"] = choices_preview
+    if usage_out:
+        out["usage"] = usage_out
+    return out
 
 
 def _utc_now_iso() -> str:
@@ -91,9 +229,10 @@ class ProxyMetricsStore:
 
     def record(self, turn_entry: Mapping[str, Any]) -> None:
         with self._lock:
-            entry = dict(turn_entry)
-            self._turns.appendleft(entry)
             self._total_turns += 1
+            entry = dict(turn_entry)
+            entry.setdefault("turn_id", self._total_turns)
+            self._turns.appendleft(entry)
             regime = str(entry.get("regime", "AMBIGUOUS_ESCALATE"))
             self._regime_counts[regime] = self._regime_counts.get(regime, 0) + 1
 
@@ -140,8 +279,11 @@ class ProxyMetricsStore:
         }
 
 
+TurnRingBuffer = ProxyMetricsStore
+
+
 def extract_token_top_probs(response_json: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Extract per-token top-K probability lists from OpenAI or llama-server responses."""
+    """Extract per-token top-K probability lists and candidate labels from OpenAI or llama-server responses."""
     steps: list[dict[str, Any]] = []
     choices = response_json.get("choices")
     if isinstance(choices, list) and choices:
@@ -156,21 +298,33 @@ def extract_token_top_probs(response_json: Mapping[str, Any]) -> list[dict[str, 
                             continue
                         top_list = item.get("top_logprobs")
                         lps: list[float] = []
+                        labels: list[str] = []
                         if isinstance(top_list, list) and top_list:
                             for cand in top_list:
                                 if isinstance(cand, Mapping) and "logprob" in cand:
                                     lps.append(float(cand["logprob"]))
+                                    labels.append(_truncate_token(cand.get("token", ""), 48))
                         elif "logprob" in item and item["logprob"] is not None:
                             lps.append(float(item["logprob"]))
+                            labels.append(_truncate_token(item.get("token", ""), 48))
                         if lps:
                             probs = probs_from_logprobs(lps)
                             # Clamp floating rounding overshoot cleanly
                             s = math.fsum(probs)
                             if s > 1.0:
                                 probs = [p / s for p in probs]
+                            candidates = sorted(
+                                (
+                                    {"token": lbl, "prob": round(p, 6)}
+                                    for lbl, p in zip(labels, probs)
+                                ),
+                                key=lambda x: x["prob"],
+                                reverse=True,
+                            )
                             steps.append({
-                                "token": str(item.get("token", "")),
+                                "token": _truncate_token(item.get("token", ""), 48),
                                 "probs": probs,
+                                "candidates": candidates[:MAX_TOKEN_CANDIDATES],
                             })
                     if steps:
                         return steps
@@ -180,12 +334,25 @@ def extract_token_top_probs(response_json: Mapping[str, Any]) -> list[dict[str, 
                 if isinstance(legacy_tops, list):
                     for entry in legacy_tops:
                         if isinstance(entry, Mapping) and entry:
+                            labels = [_truncate_token(k, 48) for k in entry.keys()]
                             lps = [float(v) for v in entry.values()]
                             probs = probs_from_logprobs(lps)
                             s = math.fsum(probs)
                             if s > 1.0:
                                 probs = [p / s for p in probs]
-                            steps.append({"token": "", "probs": probs})
+                            candidates = sorted(
+                                (
+                                    {"token": lbl, "prob": round(p, 6)}
+                                    for lbl, p in zip(labels, probs)
+                                ),
+                                key=lambda x: x["prob"],
+                                reverse=True,
+                            )
+                            steps.append({
+                                "token": candidates[0]["token"] if candidates else "",
+                                "probs": probs,
+                                "candidates": candidates[:MAX_TOKEN_CANDIDATES],
+                            })
                     if steps:
                         return steps
 
@@ -197,12 +364,29 @@ def extract_token_top_probs(response_json: Mapping[str, Any]) -> list[dict[str, 
                 continue
             cand_list = item.get("top_probs") or item.get("probs")
             if isinstance(cand_list, list) and cand_list:
-                probs = [float(c["prob"]) for c in cand_list if isinstance(c, Mapping) and "prob" in c]
+                probs: list[float] = []
+                labels = []
+                for c in cand_list:
+                    if isinstance(c, Mapping) and "prob" in c:
+                        probs.append(float(c["prob"]))
+                        labels.append(_truncate_token(c.get("tok_str") or c.get("token") or "", 48))
                 if probs:
                     s = math.fsum(probs)
                     if s > 1.0:
                         probs = [p / s for p in probs]
-                    steps.append({"token": str(item.get("content", "")), "probs": probs})
+                    candidates = sorted(
+                        (
+                            {"token": lbl, "prob": round(p, 6)}
+                            for lbl, p in zip(labels, probs)
+                        ),
+                        key=lambda x: x["prob"],
+                        reverse=True,
+                    )
+                    steps.append({
+                        "token": _truncate_token(item.get("content", ""), 48),
+                        "probs": probs,
+                        "candidates": candidates[:MAX_TOKEN_CANDIDATES],
+                    })
     return steps
 
 
@@ -223,8 +407,11 @@ def analyze_completion_response(
                 vocab_size=config.vocab_size,
             )
             env["token"] = step["token"]
+            env["top_candidates"] = step.get("candidates", [])[:MAX_TOKEN_CANDIDATES]
             token_envs.append(env)
         summary = summarize_turn_envelopes(token_envs, tau=config.tau, kernel=config.kernel)
+        first_probs = sorted((float(p) for p in token_steps[0]["probs"]), reverse=True)
+        summary["top_probs_sample"] = [round(p, 6) for p in first_probs[:MAX_TOP_PROBS_SAMPLE]]
         summary["per_token_preview"] = [
             {
                 "token": e["token"],
@@ -235,8 +422,9 @@ def analyze_completion_response(
                 "k_phi_max": e["k_phi_max"],
                 "certifiable": e["certifiable"],
                 "regime": e["regime"],
+                "top_candidates": e["top_candidates"],
             }
-            for e in token_envs[:32]
+            for e in token_envs[:MAX_TOKEN_PREVIEW_COUNT]
         ]
         return summary
 
@@ -386,6 +574,10 @@ class _AtauProxyHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/favicon.ico":
+            self._send_bytes(204, b"", content_type="image/x-icon")
+            return
+
         self._send_json(404, {"error": f"Unknown endpoint: {path}"})
 
     def do_POST(self) -> None:
@@ -493,23 +685,36 @@ class _AtauProxyHandler(BaseHTTPRequestHandler):
             return
 
         telemetry = analyze_completion_response(resp_json, config=cfg)
-        model_name = str(resp_json.get("model") or body.get("model") or "unknown")
-        self.server.store.record({
+        model_name = _truncate_text(resp_json.get("model") or body.get("model") or "unknown", 128)
+        turn_record: dict[str, Any] = {
             "timestamp_utc": _utc_now_iso(),
             "model": model_name,
+            "tau": telemetry.get("tau", cfg.tau),
+            "kernel": telemetry.get("kernel", cfg.kernel),
             "latency_ms": latency_ms,
             "mode": telemetry.get("mode", "section83_top_k"),
             "token_count": telemetry.get("token_count", 0),
             "a_tau_min": telemetry.get("a_tau_min", 0.0),
             "a_tau_max": telemetry.get("a_tau_max", 0.0),
+            "a_tau_peak_min": telemetry.get("a_tau_peak_min", 0),
+            "a_tau_peak_max": telemetry.get("a_tau_peak_max", 0),
             "tail_mass": telemetry.get("tail_mass", 1.0),
             "k_phi_min": telemetry.get("k_phi_min", 0.0),
             "k_phi_max": telemetry.get("k_phi_max", 0.0),
             "phi4_min": telemetry.get("phi4_min", 0.0),
+            "phi4_max": telemetry.get("phi4_max", 0.0),
+            "certifiable_fraction": telemetry.get("certifiable_fraction", 0.0),
             "certifiable": bool(telemetry.get("certifiable", False)),
             "regime": telemetry.get("regime", "AMBIGUOUS_ESCALATE"),
             "receipt_sha384": telemetry.get("receipt_sha384", ""),
-        })
+            "request_preview": _build_request_preview(body),
+            "response_preview": _build_response_preview(resp_json),
+            "top_probs_sample": list(telemetry.get("top_probs_sample", []))[:MAX_TOP_PROBS_SAMPLE],
+            "per_token_preview": list(telemetry.get("per_token_preview", []))[:MAX_TOKEN_PREVIEW_COUNT],
+        }
+        if isinstance(telemetry.get("thm13_collision"), Mapping):
+            turn_record["thm13_collision"] = dict(telemetry["thm13_collision"])
+        self.server.store.record(turn_record)
 
         extra_headers = {
             "X-Atau-Min": _format_header_number(float(telemetry.get("a_tau_min", 0.0))),
@@ -662,6 +867,14 @@ def run_self_test() -> dict[str, Any]:
             hud_text = hresp.read().decode("utf-8")
 
         zero_cdn = ("http://" not in hud_text) and ("https://" not in hud_text)
+        zero_inner_html = "innerHTML" not in hud_text
+        recent_turn = metrics["recent_turns"][0] if metrics.get("recent_turns") else {}
+        previews_ok = (
+            isinstance(recent_turn.get("request_preview"), dict)
+            and isinstance(recent_turn.get("response_preview"), dict)
+            and isinstance(recent_turn.get("top_probs_sample"), list)
+            and len(recent_turn.get("top_probs_sample", [])) > 0
+        )
         checks["loopback_proxy_roundtrip"] = {
             "passed": (
                 captured_req.get("logprobs") is True
@@ -673,13 +886,17 @@ def run_self_test() -> dict[str, Any]:
                 and len(hdr_sha) == 96
                 and metrics["aggregate"]["total_turns"] == 1
                 and "atau_telemetry" in body
+                and previews_ok
                 and zero_cdn
+                and zero_inner_html
             ),
             "injected_top_logprobs": captured_req.get("top_logprobs"),
             "header_regime": hdr_regime,
             "header_atau": [hdr_amin, hdr_amax],
             "metrics_turns": metrics["aggregate"]["total_turns"],
+            "previews_ok": previews_ok,
             "hud_zero_cdn": zero_cdn,
+            "hud_zero_inner_html": zero_inner_html,
         }
     finally:
         proxy_srv.shutdown()
